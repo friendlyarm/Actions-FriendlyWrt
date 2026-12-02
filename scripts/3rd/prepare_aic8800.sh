@@ -3,7 +3,8 @@
 # Запускается из project/ ПЕРЕД `./build.sh kernel`.
 # build-kernel.sh FriendlyElec клонирует драйвер AIC8800 в scripts/sd-fuse/out/aic8800,
 # только если этой папки ещё нет. Подкладываем туда свою копию с увеличенным пулом
-# буферов переупорядочивания (MAX_REORD_RXFRAME): при его исчерпании драйвер в режиме
+# буферов переупорядочивания (MAX_REORD_RXFRAME) и исправленной утечкой этих буферов
+# (aic8800_reord_fix.pl). При исчерпании пула драйвер в режиме
 # клиента пишет "no pframe" и теряет все входящие пакеты до сброса чипа.
 set -eu
 
@@ -26,11 +27,16 @@ for h in aic8800_bsp/aicsdio_txrxif.h aic8800_fdrv/aicwf_txrxif.h; do
 		echo "::error::aic8800: не удалось изменить MAX_REORD_RXFRAME в $h"; exit 1; }
 done
 
+# Утечка буферов в режиме клиента + обход пустого пула + счётчики в /sys/module/aic8800_fdrv/parameters/
+perl "$(dirname "$0")/aic8800_reord_fix.pl" "$dst/aic8800_fdrv/rwnx_rx.c" || {
+	echo "::error::aic8800: не удалось применить aic8800_reord_fix.pl"; exit 1; }
+
 # Метка в версии модуля (используется только в MODULE_VERSION) — чтобы на роутере
 # `modinfo aic8800_fdrv` показывал, что стоит исправленный драйвер.
+AIC_TAG="reord${AIC_REORD_FRAMES}-leakfix"
 find "$dst" -name 'rwnx_version_gen.h' -exec \
-	sed -i -E "s/^(#define RWNX_VERS_MOD \"[^\"]*)\"/\1-reord${AIC_REORD_FRAMES}\"/" {} +
-grep -rq "reord${AIC_REORD_FRAMES}" "$dst"/aic8800_fdrv/ || { echo "::error::aic8800: метка версии не выставлена"; exit 1; }
+	sed -i -E "s/^(#define RWNX_VERS_MOD \"[^\"]*)\"/\1-${AIC_TAG}\"/" {} +
+grep -rq "${AIC_TAG}" "$dst"/aic8800_fdrv/ || { echo "::error::aic8800: метка версии не выставлена"; exit 1; }
 
 echo "aic8800: commit ${AIC_COMMIT}, MAX_REORD_RXFRAME=${AIC_REORD_FRAMES}"
 grep -rhE '^#define (MAX_REORD_RXFRAME|RWNX_VERS_MOD)' "$dst"/aic8800_fdrv/ "$dst"/aic8800_bsp/
